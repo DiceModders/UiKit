@@ -111,6 +111,12 @@ A block resolves its page through `SettingsPages.Find(page)`, then:
 
 `SettingsPage` covers `Video`, `Audio`, `Input`, `Game` and the match-start `Lobby` settings page.
 
+A page can have one gatherer (`SettingsApi.Gather`, kept in `NativeUiHost`). While its scope lives, every other scope's
+block of that page stands aside (`SettingsBlockHandle.StandAside`): it keeps its rows and values and draws nothing. The
+gatherer adopts the row handles into its own block, whose `SettingsRowHost` builds their views, so the owner's
+`SetValue` / `SetVisible` and callbacks keep working. Changes of gathered blocks are reported once after the next layout
+pass (`LayoutOnce`).
+
 When the game regenerates a page, `OnPageGenerated` rebuilds the block rows and reapplies chrome. A block remains
 stable while its native rows are recreated.
 
@@ -123,8 +129,14 @@ stable while its native rows are recreated.
 - slider (`NativeSlider`);
 - dropdown (`NativeDropdown`);
 - button(s) (`NativeButton`);
+- feature (label, optional tick, optional button on one line);
+- section (the header prefab, smaller and gold);
 - stepper (`-` / value / `+`);
 - info paragraph (managed TMP text with `AutoHeightText`).
+
+Feature rows, and the ticks and buttons of a compact block, share one line layout (`BuildLine`): the game's own entry
+prefab with other column widths, 40 units high. Its columns are fixed in canvas units from the row's right edge; the
+free strip on the left keeps labels clear of the gear button that lies over the corner of the lobby's settings box.
 
 All values and callbacks live in `SettingsRowHandle`; views are disposable rendering objects. The handle reapplies
 initial values when a row is attached.

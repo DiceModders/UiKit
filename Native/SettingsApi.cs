@@ -29,7 +29,7 @@ public sealed class SettingsApi {
     public SettingsBlockHandle? AddBlock(SettingsBlockSpec? spec) {
         if (spec == null) return null;
 
-        var block = CreateBlock(spec.Id, spec.Page, spec.Title, spec.Order, out bool created);
+        var block = CreateBlock(spec.Id, spec.Page, spec.Title, spec.Order, spec.Compact, spec.Section, out bool created);
         if (block == null) return block;
         if (!created) return block;
 
@@ -54,11 +54,24 @@ public sealed class SettingsApi {
 
     /// <summary>Adds a block with an explicit scope-local id.</summary>
     public SettingsBlockHandle? AddBlock(string? id, SettingsPage page, string? title = null, int order = 0) {
-        var block = CreateBlock(id, page, title, order, out bool created);
+        var block = CreateBlock(id, page, title, order, false, null, out bool created);
         return block == null || !created ? block : RegisterBlock(block);
     }
 
-    private SettingsBlockHandle? CreateBlock(string? id, SettingsPage page, string? title, int order, out bool created) {
+    /// <summary>
+    /// For one plugin that shows everything mods add to a page as one ordered list (ModBridge does this for the lobby's settings box): the blocks
+    /// other scopes add to <paramref name="page"/> are no longer drawn by themselves. Read them with <see cref="GatheredBlocks"/> and show their rows
+    /// in a block of your own with <see cref="SettingsBlockHandle.Adopt"/>, or run a button with <see cref="SettingsRowHandle.Click"/>.
+    /// <paramref name="changed"/> is called (once per frame at most) when such a block or one of its rows was added or removed: build your list again
+    /// then. Once the scope is disposed the page draws the blocks by themselves again. False when another scope already gathers the page.
+    /// </summary>
+    public bool Gather(SettingsPage page, Action? changed) => _scope.IsAlive && _host.GatherSettings(page, _scope, changed);
+
+    /// <summary>The other scopes' blocks of a page this scope gathers, in the order they would be drawn; empty when it does not gather the page.</summary>
+    public IReadOnlyList<SettingsBlockHandle> GatheredBlocks(SettingsPage page) => _host.GatheredSettings(page, _scope);
+
+    private SettingsBlockHandle? CreateBlock(string? id, SettingsPage page, string? title, int order, bool compact, string? section,
+                                             out bool created) {
         created = false;
         if (!_scope.IsAlive) {
             UiLog.OnceError("settings:disposed-scope", "cannot add a settings block to a disposed scope");
@@ -83,7 +96,7 @@ public sealed class SettingsApi {
         SettingsBlockHandle? block;
         try {
             block = new SettingsBlockHandle(_scope, _host, blockId, page, title, order,
-                _host.NextSettingsBlockSequence(), value => _blocks.Remove(value.Id));
+                _host.NextSettingsBlockSequence(), compact, section, value => _blocks.Remove(value.Id));
             if (!SkinPolicy.AllowNative(_scope.Runtime)) {
                 block.MarkUnsupported("TemplatePolicy.ManagedOnly disables native Settings pages");
             }

@@ -25,6 +25,8 @@ internal sealed class NativeButton {
 
     private const float IconFill = 0.82f;
     private const float BarIconFill = 0.7f;
+    /// <summary>The game's own bar icons: their drawings fill on average 0.80 of the 24-unit icon box (19.2 units, largest side).</summary>
+    private const float BarDrawnFill = 0.8f;
 
     public GameObject? Go { get; private set; }
     public RectTransform? Rt { get; private set; }
@@ -41,6 +43,7 @@ internal sealed class NativeButton {
     private Vector2 _iconBox = new(24f, 24f);
     private float _iconScale = 1f;
     private float _iconFill = IconFill;
+    private bool _fitDrawing;   // top bar: size the icon's drawn part like the game's icons, not the whole sprite
 
     private Image? _dim;
     private GameButton.State _state = GameButton.State.READY;
@@ -119,6 +122,7 @@ internal sealed class NativeButton {
         if (button == null) return null;
 
         button._iconFill = BarIconFill;
+        button._fitDrawing = true;
         var templateRect = template.GetComponent<RectTransform>();
         if (templateRect != null)
             button._designSize = Mathf.Min(templateRect.rect.width, templateRect.rect.height);
@@ -418,6 +422,17 @@ internal sealed class NativeButton {
         rect.anchoredPosition = Vector2.zero;
         rect.localScale = Vector3.one;
         rect.sizeDelta = _iconBox * (_iconFill * _iconScale);
+        if (!_fitDrawing || image.sprite == null) return;
+
+        // the drawn part (not the whole sprite) gets the game icons' drawn size, aspect kept, centred in the box
+        var sprite = image.sprite;
+        Rect visible = IconMeasure.VisibleRect(sprite);
+        Vector2 px = sprite.rect.size;
+        float drawn = Mathf.Max(visible.width * px.x, visible.height * px.y);
+        if (visible.width <= 0f || drawn < 1f) return;   // not measurable: the plain fit above
+        float k = _iconBox.x * BarDrawnFill * _iconScale / drawn;   // canvas units per sprite pixel
+        rect.sizeDelta = px * k;
+        rect.anchoredPosition = new Vector2((0.5f - visible.center.x) * px.x * k, (0.5f - visible.center.y) * px.y * k);
     }
 
     public void FitIcon(float buttonSize) {

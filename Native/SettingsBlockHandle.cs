@@ -22,7 +22,7 @@ public sealed class SettingsBlockHandle : NativeHandle {
     private SettingsRowHost? _rowHost;
 
     internal SettingsBlockHandle(UiScope scope, NativeUiHost host, string id, SettingsPage page, string? title,
-                                 int order, int sequence, Action<SettingsBlockHandle> onDispose)
+                                 int order, int sequence, bool compact, string? section, Action<SettingsBlockHandle> onDispose)
         : base(scope, host, id) {
         _scope = scope;
         _host = host;
@@ -31,6 +31,8 @@ public sealed class SettingsBlockHandle : NativeHandle {
         Title = string.IsNullOrWhiteSpace(title) ? null : title;
         Order = order;
         Sequence = sequence;
+        Compact = compact;
+        Section = string.IsNullOrWhiteSpace(section) ? null : section!.Trim();
 
         // Match the game's own block layout: a non-empty title is a group header above the first row.
         if (Title != null) _rows.Add(new SettingsRowHandle(_scope.Id, SettingsRowKind.Header, Title));
@@ -40,6 +42,12 @@ public sealed class SettingsBlockHandle : NativeHandle {
     public string? Title { get; }
     public int Order { get; }
     internal int Sequence { get; }
+
+    /// <summary>The block is drawn as a compact list (<see cref="SettingsBlockSpec.Compact"/>).</summary>
+    public bool Compact { get; }
+
+    /// <summary>The section the block asked for (<see cref="SettingsBlockSpec.Section"/>), or null.</summary>
+    public string? Section { get; }
 
     /// <summary>True when at least one row exists in the block.</summary>
     public bool HasRows => _rows.Count > 0;
@@ -58,9 +66,41 @@ public sealed class SettingsBlockHandle : NativeHandle {
     internal bool IsOnPage(GameSettingSet? set)
         => set != null && _pageSet != null && _pageSet.Pointer == set.Pointer;
 
-    internal IReadOnlyList<SettingsRowHandle> Rows => _rows;
+    /// <summary>The block's rows in order, its title included (see <see cref="SettingsRowHandle.IsHeader"/>).</summary>
+    public IReadOnlyList<SettingsRowHandle> Rows => _rows;
 
     public SettingsRowHandle? AddHeader(string? text) => AddRow(SettingsRowKind.Header, text, row => { });
+
+    /// <summary>A smaller heading in the game's gold, for a part of a long block.</summary>
+    public SettingsRowHandle? AddSection(string? text) => AddRow(SettingsRowKind.Section, text, row => { });
+
+    /// <summary>
+    /// One line for a whole feature: its name, its on/off tick (<paramref name="value"/> null: no tick) and a button that opens its other settings
+    /// (<paramref name="clicked"/> null: no button). <see cref="SettingsRowHandle.SetEnabled"/> is about the tick,
+    /// <see cref="SettingsRowHandle.SetButtonEnabled"/> about the button.
+    /// </summary>
+    public SettingsRowHandle? AddFeature(string? label, bool? value, Action<bool>? changed, string? buttonText = null, Action? clicked = null)
+        => AddRow(SettingsRowKind.Feature, label, row => {
+            row.HasToggle = value.HasValue;
+            row.BoolValue = value ?? false;
+            row.BoolChanged = changed;
+            row.ButtonText = string.IsNullOrWhiteSpace(buttonText) ? "Open" : buttonText!;
+            row.Clicked = clicked;
+        });
+
+    /// <summary>
+    /// Shows a row of another mod's block here (only a block this scope has gathered, see <see cref="SettingsApi.Gather"/>). The row stays its owner's:
+    /// its values, callbacks and later changes work as before.
+    /// </summary>
+    public bool Adopt(SettingsRowHandle? row) {
+        if (row == null || IsDisposed || _rows.Contains(row)) return false;
+        if (!_host.IsGatheredRow(row, Page, _scope)) {
+            UiLog.Once("settings:adopt:" + Id, "a settings row can only be adopted from a block this scope has gathered");
+            return false;
+        }
+        Place(row);
+        return true;
+    }
 
     public SettingsRowHandle? AddToggle(string? label, bool value, Action<bool>? changed)
         => AddRow(SettingsRowKind.Toggle, label, row => {
@@ -140,17 +180,29 @@ public sealed class SettingsBlockHandle : NativeHandle {
 
         var row = new SettingsRowHandle(_scope.Id, kind, label);
         configure(row);
-        _rows.Add(row);
-        if (_rowHost != null && _rowHost.IsAlive) {
-            BuildRow(row);
-            UiGuard.Run("settings.block.reorder", () => _host.ReorderSettingsBlocks(_pageSet), _scope.Id);
-            UpdateChrome(_pageSet);
-        }
+        Place(row);
+        _host.OnSettingsBlockChanged(this);
         return row;
     }
 
+    private void Place(SettingsRowHandle row) {
+        _rows.Add(row);
+        if (_rowHost == null || !_rowHost.IsAlive) return;
+        BuildRow(row);
+        UiGuard.Run("settings.block.reorder", () => _host.ReorderSettingsBlocks(_pageSet), _scope.Id);
+        UpdateChrome(_pageSet);
+    }
+
+    /// <summary>Another scope draws this block's rows: this handle keeps its values and shows nothing itself.</summary>
+    internal bool StandAside() {
+        if (!_host.IsGathered(this)) return false;
+        if (_rowHost != null) DetachRows();
+        MarkWaiting("shown by another plugin's list");
+        return true;
+    }
+
     internal override void Refresh(NativeScene scene) {
-        if (IsDisposed || State == NativeState.Unsupported) return;
+        if (IsDisposed || State == NativeState.Unsupported || StandAside()) return;
 
         GameSettingSet? set;
         try { set = SettingsPages.Find(Page); }
@@ -189,7 +241,7 @@ public sealed class SettingsBlockHandle : NativeHandle {
     }
 
     internal void OnPageGenerated(GameSettingSet set) {
-        if (IsDisposed || State == NativeState.Unsupported || set == null) return;
+        if (IsDisposed || State == NativeState.Unsupported || set == null || StandAside()) return;
 
         try { AttachToPage(set, true); }
         catch (Exception e) {
@@ -232,7 +284,7 @@ public sealed class SettingsBlockHandle : NativeHandle {
         }
 
         float contentLeft = SettingsPageChrome.MeasureContentLeft(set);
-        var host = new SettingsRowHost(_scope, set.holder, entryPrefab, headerPrefab, contentLeft);
+        var host = new SettingsRowHost(_scope, set.holder, entryPrefab, headerPrefab, contentLeft, Compact);
         _pageSet = set;
         _rowHost = host;
 

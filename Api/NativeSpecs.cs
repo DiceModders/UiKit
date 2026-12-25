@@ -40,6 +40,18 @@ public sealed class SettingsBlockSpec {
     /// <summary>Lower values come first among mod blocks on the same page.</summary>
     public int Order { get; init; }
 
+    /// <summary>
+    /// Compact list: every tick, button and feature row is one line of equal height, with the tick boxes and the buttons in their own columns
+    /// and room for a long label; headings are always centred. Put descriptions into <see cref="SettingsRowHandle.SetTooltip"/>.
+    /// </summary>
+    public bool Compact { get; init; }
+
+    /// <summary>
+    /// A hint for a plugin that gathers the blocks of a page (<see cref="SettingsApi.Gather"/>): the name of the section the block belongs to.
+    /// UiKit itself does nothing with it.
+    /// </summary>
+    public string? Section { get; init; }
+
     /// <summary>Called once, immediately, while the block is still detached. Add stable rows with the handle.</summary>
     public Action<SettingsBlockHandle>? Build { get; init; }
 }

@@ -69,15 +69,16 @@ public sealed class UiScroll : UiElement {
             scroll.viewport = viewport;
             scroll.content = content;
 
-            var scrollbar = BuildScrollbar(root, parent.Runtime);
+            var scrollbar = BuildScrollbar(root, parent.Runtime, out bool native);
             if (scrollbar != null) {
                 scroll.verticalScrollbar = scrollbar;
                 scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
                 scroll.verticalScrollbarSpacing = 4f;
-
-                var barRect = scrollbar.GetComponent<RectTransform>();
-                float barWidth = barRect != null ? Mathf.Max(barRect.rect.width, barRect.sizeDelta.x) : 14f;
-                viewport.offsetMax = new Vector2(-Mathf.Max(14f, barWidth + 4f), 0f);
+                // the game's bar: the Settings window's own spacing (its visibility stays AutoHide: the viewport keeps its width,
+                // so rows do not jump when the bar appears)
+                var donor = native ? parent.Runtime.Templates.SettingsScroll() : null;
+                if (donor != null) scroll.verticalScrollbarSpacing = Mathf.Clamp(donor.verticalScrollbarSpacing, 0f, 16f);
+                viewport.offsetMax = new Vector2(-Mathf.Max(14f, NativeScrollbar.Reserve(scrollbar) + scroll.verticalScrollbarSpacing), 0f);
             }
 
             var pin = content.gameObject.AddComponent<ScrollPin>();
@@ -126,11 +127,12 @@ public sealed class UiScroll : UiElement {
         base.Dispose();
     }
 
-    private static Scrollbar? BuildScrollbar(RectTransform root, UiKitRuntime runtime) {
+    private static Scrollbar? BuildScrollbar(RectTransform root, UiKitRuntime runtime, out bool isNative) {
+        isNative = false;
         if (SkinPolicy.AllowNative(runtime)) {
             var native = SkinPolicy.TryNative("scrollbar", () =>
                 NativeScrollbar.Create(runtime.Templates, root));
-            if (native != null) return native;
+            if (native != null) { isNative = true; return native; }
             if (!SkinPolicy.MissingNative(runtime, "scrollbar")) return null;
         }
 

@@ -81,6 +81,21 @@ public sealed class UiContainer : UiElement {
         return UiGuard.Func("container.dropdown", () => Custom.UiDropdown.Create(this, options, index, onChanged));
     }
 
+    /// <summary>
+    /// A row of tabs in the game's style (copies of the Settings window's tab titles); <paramref name="onSelect"/> gets the clicked tab's index.
+    /// Swap what the window shows yourself (e.g. clear and refill a scroll view).
+    /// </summary>
+    public UiTabs? Tabs(IEnumerable<string>? names, int selected = 0, Action<int>? onSelect = null) {
+        if (!EnsureAlive()) return null;
+        return UiGuard.Func("container.tabs", () => Custom.UiTabs.Create(this, names, selected, onSelect));
+    }
+
+    /// <summary>A one-line text field (e.g. a name); <paramref name="onChanged"/> gets every edit.</summary>
+    public UiInput? Input(string? value, Action<string>? onChanged = null, string? placeholder = null) {
+        if (!EnsureAlive()) return null;
+        return UiGuard.Func("container.input", () => Custom.UiInput.Create(this, value, onChanged, placeholder));
+    }
+
     public UiImage? Image(Texture? texture = null) {
         if (!EnsureAlive()) return null;
         return UiGuard.Func("container.image", () => Custom.UiImage.Create(this, texture));

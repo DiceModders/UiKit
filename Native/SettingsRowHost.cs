@@ -24,20 +24,38 @@ internal sealed class SettingsRowHost {
     private const float StepValueWidth = 64f;
     private const float DescriptionHeightMinimum = 20f;
 
+    // one-line rows (feature rows, and the ticks and buttons of a compact block), in the width of the lobby box (430):
+    // |  50 free  |  label, right-aligned  | 15 |  tick 20  | 15 |  button 112  |  28 free (scrollbar)  |
+    // the free strip on the left keeps the labels clear of the round gear button that lies over the lobby box's top left corner (6 + 40 wide)
+    private const float LineHeight = 40f;
+    private const float LineLabelLeft = 50f;
+    private const float LineLabelGap = 15f;
+    private const float LineControls = 175f;
+    private const float LineButtonLeft = 35f;
+    private const float LineButtonWidth = 112f;
+    private const float LineLabelSize = 18f;
+    private const float LineLabelSizeMinimum = 14f;
+    private const float SectionSize = 18f;
+    private const float SectionTop = 8f;
+    private const string CentredHeaderName = "DM Settings Heading";   // not HeaderName: SettingsHeaderAlign leaves it centred
+    private static readonly Color SectionColor = new(1f, 0.82f, 0.45f, 1f);
+
     private readonly UiScope _scope;
     private readonly UiKitRuntime _runtime;
     private readonly float _contentLeft;
+    private readonly bool _compact;
     private readonly List<SettingsRowView> _views = new();
     private int _batchDepth;
 
     public SettingsRowHost(UiScope scope, RectTransform holder, GameSettingEntry entryPrefab, GameLabel? headerPrefab,
-                           float contentLeft = 0f) {
+                           float contentLeft = 0f, bool compact = false) {
         _scope = scope;
         _runtime = scope.Runtime;
         Holder = holder;
         EntryPrefab = entryPrefab;
         HeaderPrefab = headerPrefab;
         _contentLeft = Mathf.Max(0f, UiGuard.Finite(contentLeft, 0f));
+        _compact = compact;
     }
 
     public RectTransform Holder { get; }
@@ -64,7 +82,8 @@ internal sealed class SettingsRowHost {
     public SettingsRowView? Build(SettingsRowHandle row) {
         if (row == null || !IsAlive) return null;
 
-        if (row.Kind == SettingsRowKind.Header) return BuildHeader(row);
+        if (row.IsHeader) return BuildHeader(row);
+        if (row.Kind == SettingsRowKind.Feature || (_compact && row.Kind is SettingsRowKind.Toggle or SettingsRowKind.Button)) return BuildLine(row);
 
         var entryGo = NewEntry(row, row.Kind == SettingsRowKind.Info ? string.Empty : row.Label,
             row.Kind is not (SettingsRowKind.Info or SettingsRowKind.Key));   // key rows keep the game's own label width
@@ -137,10 +156,18 @@ internal sealed class SettingsRowHost {
         GameObject? go = null;
         try {
             go = UnityEngine.Object.Instantiate(HeaderPrefab.gameObject, Staging.Root);
-            go.name = SettingsHeaderAlign.HeaderName;   // placed off the label column after layout, see SettingsHeaderAlign
+            bool section = row.Kind == SettingsRowKind.Section;
+            // a title that is not in a compact block is placed off the label column after layout, see SettingsHeaderAlign
+            go.name = section || _compact ? CentredHeaderName : SettingsHeaderAlign.HeaderName;
             NativeButton.StripForeign(go);
             DestroyLabel(go);
             SetText(go, row.Label);
+            var title = section ? go.GetComponentInChildren<TMP_Text>(true) : null;
+            if (title != null) {
+                title.color = SectionColor;
+                title.margin = new Vector4(0f, SectionTop, 0f, 0f);
+                ShrinkToLine(title, row.Label, RowWidth - 2f * LineLabelLeft, SectionSize, 12f);   // centred and clear of the gear button
+            }
             go.transform.SetParent(Holder, false);
             go.SetActive(true);
             return new SettingsRowView { Go = go };
@@ -158,6 +185,7 @@ internal sealed class SettingsRowHost {
             NativeButton.StripForeign(entryGo);
             DestroyLabel(entryGo);
             SetText(entryGo, label);
+            WrapLabel(entryGo);
             if (addLabelGap) AddLabelGap(entryGo);
             entryGo.transform.SetParent(Holder, false);
             entryGo.SetActive(true);
@@ -170,10 +198,96 @@ internal sealed class SettingsRowHost {
         }
     }
 
+    /// <summary>"name  [tick]  [button]" on one line: the game's own entry with other column widths, so all lines and their controls are aligned.</summary>
+    private SettingsRowView? BuildLine(SettingsRowHandle row) {
+        var entryGo = NewEntry(row, row.Label, false);
+        if (entryGo == null) return null;
+
+        try {
+            var entry = entryGo.GetComponent<GameSettingEntry>();
+            var content = entry != null ? entry.contentHolder : null;
+            if (content == null) {
+                Destroy(entryGo);
+                UiLog.OnceError("settings:no-content", "settings entry prefab has no content holder");
+                return null;
+            }
+
+            float labelWidth = Mathf.Max(160f, RowWidth - LineControls);
+            var labelRect = entryGo.transform.Find("Label")?.GetComponent<RectTransform>();
+            SetColumn(labelRect, labelWidth);
+            SetColumn(content, LineControls);
+            FitLineLabel(labelRect, row.Label, labelWidth - LineLabelLeft - LineLabelGap);
+
+            var view = new SettingsRowView { Go = entryGo };
+            var controls = FixedRow(content);
+            if (controls == null) return view;
+            if (row.Kind == SettingsRowKind.Toggle || row.HasToggle) PlaceToggle(row, controls, view, 0f);
+            if (row.HasButton || row.Kind == SettingsRowKind.Button) PlaceButton(row, controls, view, LineButtonLeft, LineButtonWidth);
+            return view;
+        }
+        catch {
+            Destroy(entryGo);
+            throw;
+        }
+    }
+
+    /// <summary>The width the game's entry prefab was made for (430 in the lobby box); the real width is not known before layout.</summary>
+    private float RowWidth {
+        get {
+            float width = EntryPrefab.GetComponent<RectTransform>().sizeDelta.x;
+            return width > 1f ? width : ColumnWidth;
+        }
+    }
+
+    private static void SetColumn(RectTransform? rect, float width) {
+        if (rect == null) return;
+        var layout = UiFactory.Layout(rect);
+        if (layout == null) return;
+        layout.minWidth = -1f;
+        layout.preferredWidth = width;
+        layout.preferredHeight = LineHeight;
+    }
+
+    /// <summary>One line at the normal size when it fits, else a bit smaller; only a title that is too long even then wraps onto two lines.</summary>
+    private static void FitLineLabel(RectTransform? rect, string? text, float width) {
+        var label = rect != null ? rect.GetComponentInChildren<TMP_Text>(true) : null;
+        if (label == null) return;
+        label.margin = new Vector4(LineLabelLeft, 0f, LineLabelGap, 0f);
+        if (ShrinkToLine(label, text, width, LineLabelSize, LineLabelSizeMinimum)) return;
+        label.enableWordWrapping = true;
+        label.fontSizeMin = 11f;
+        label.fontSizeMax = LineLabelSizeMinimum;
+        label.enableAutoSizing = true;   // two lines in the row's height, a long single word included
+    }
+
+    /// <summary>Draws a text on one line at <paramref name="size"/>, or smaller when it is wider than <paramref name="width"/>; false when even <paramref name="minimum"/> is too big.</summary>
+    private static bool ShrinkToLine(TMP_Text label, string? text, float width, float size, float minimum) {
+        label.enableAutoSizing = false;
+        label.enableWordWrapping = false;
+        label.fontSize = size;
+        var margin = label.margin;
+        label.margin = Vector4.zero;   // TextMeshPro adds the margins to the preferred size
+        bool measured = TmpTextSafety.TryPreferredValues(label, text, 100000f, 0f, out var natural);
+        label.margin = margin;
+        if (!measured) {
+            // not measurable yet (its font is not awake): TextMeshPro's own shrinking does the same
+            label.fontSizeMin = minimum;
+            label.fontSizeMax = size;
+            label.enableAutoSizing = true;
+            return true;
+        }
+        if (natural.x <= width) return true;
+        float fitting = Mathf.Floor(size * width / natural.x * 2f) * 0.5f;
+        label.fontSize = Mathf.Max(minimum, fitting);
+        return fitting >= minimum;
+    }
+
     private void BuildToggle(SettingsRowHandle row, RectTransform content, SettingsRowView view) {
         var controlRow = FixedRow(content);
-        if (controlRow == null) return;
+        if (controlRow != null) PlaceToggle(row, controlRow, view, _contentLeft);
+    }
 
+    private void PlaceToggle(SettingsRowHandle row, RectTransform controlRow, SettingsRowView view, float left) {
         NativeToggle? toggle = null;
         toggle = SkinPolicy.TryNative("settings toggle", () =>
             NativeToggle.Create(_runtime.Templates, controlRow, row.BoolValue, value => {
@@ -189,7 +303,7 @@ internal sealed class SettingsRowHost {
         view.Toggle = toggle;
         var toggleRt = toggle.Go != null ? toggle.Go.GetComponent<RectTransform>() : null;
         SetControlSize(toggleRt, 28f, 28f);
-        AlignControlLeft(toggleRt);
+        AlignControlLeft(toggleRt, left);
     }
 
     private void BuildSlider(SettingsRowHandle row, RectTransform content, SettingsRowView view) {
@@ -238,13 +352,15 @@ internal sealed class SettingsRowHost {
         });
         view.Dropdown = dropdown;
         SetControlSize(dropdown.Rt, 220f, dropdown.Height);
-        AlignControlLeft(dropdown.Rt);
+        AlignControlLeft(dropdown.Rt, _contentLeft);
     }
 
     private void BuildButton(SettingsRowHandle row, RectTransform content, SettingsRowView view) {
         var controlRow = FixedRow(content);
-        if (controlRow == null) return;
+        if (controlRow != null) PlaceButton(row, controlRow, view, _contentLeft, 110f);
+    }
 
+    private void PlaceButton(SettingsRowHandle row, RectTransform controlRow, SettingsRowView view, float left, float width) {
         NativeButton? button = null;
         button = SkinPolicy.TryNative("settings button", () =>
             NativeButton.CreateLabel(_runtime.Templates, controlRow, "DM Settings Button", row.ButtonText, 16f,
@@ -257,8 +373,8 @@ internal sealed class SettingsRowHost {
             throw new InvalidOperationException("native button template is unavailable");
         }
 
-        button.SetSize(110f, NativeButton.SlicedFit);
-        AlignControlLeft(button.Rt);
+        button.SetSize(width, NativeButton.SlicedFit);
+        AlignControlLeft(button.Rt, left);
         button.SetInteractable(row.Enabled);
         view.Button = button;
     }
@@ -347,6 +463,11 @@ internal sealed class SettingsRowHost {
     }
 
     private void BuildInfo(SettingsRowHandle row, GameObject entryGo, RectTransform content, SettingsRowView view) {
+        if (_compact) {
+            // a note in a compact list: nearly the full width instead of the control column, clear of the gear button like the labels
+            SetColumn(entryGo.transform.Find("Label")?.GetComponent<RectTransform>(), LineLabelLeft);
+            SetColumn(content, Mathf.Max(200f, RowWidth - LineLabelLeft));
+        }
         var layout = UiFactory.Layout(entryGo.GetComponent<RectTransform>());
         var text = UiFactory.AddText(content, "DM Settings Info", row.ReadText(), 16f,
             TextAlignmentOptions.TopLeft, _runtime.Theme);
@@ -437,11 +558,11 @@ internal sealed class SettingsRowHost {
         rt.offsetMax = new Vector2(-RowRightInset, height * 0.5f);
     }
 
-    private void AlignControlLeft(RectTransform? rt) {
+    private static void AlignControlLeft(RectTransform? rt, float left) {
         if (rt == null) return;
         rt.anchorMin = rt.anchorMax = new Vector2(0f, 0.5f);
         rt.pivot = new Vector2(0f, 0.5f);
-        rt.anchoredPosition = new Vector2(_contentLeft, 0f);
+        rt.anchoredPosition = new Vector2(left, 0f);
     }
 
     private float AvailableWidth(RectTransform? content) {
@@ -479,6 +600,21 @@ internal sealed class SettingsRowHost {
 
         label.sizeDelta = new Vector2(label.sizeDelta.x - shrink, label.sizeDelta.y);
         row.spacing = gap;
+    }
+
+    /// <summary>
+    /// In the lobby box's narrow rows (content 300 units) a long title wraps onto two lines instead of shrinking to an unreadable size; the
+    /// entry's own auto-size stays, from a readable minimum (11) up to at most 18. The wider Settings pages keep the game's own label.
+    /// </summary>
+    private void WrapLabel(GameObject go) {
+        var label = go != null ? go.GetComponentInChildren<TMP_Text>(true) : null;
+        if (label == null) return;
+        float content = PrefabContentWidth();
+        if (content <= 1f || content > 320f) return;
+        label.enableWordWrapping = true;
+        if (!label.enableAutoSizing) return;
+        label.fontSizeMax = Mathf.Min(label.fontSizeMax, 18f);
+        label.fontSizeMin = Mathf.Min(label.fontSizeMax, 11f);
     }
 
     private static void DestroyLabel(GameObject go) {

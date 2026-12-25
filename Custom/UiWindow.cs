@@ -20,6 +20,13 @@ public sealed class UiWindow : UiElement {
     private const float TitleHeight = 32f;
     private const float TitleGap = 6f;
 
+    // dressed in the game's Settings window parts (frame, header-style title, Close button bottom right): roomier insets
+    private const float NativeSide = 28f;
+    private const float NativeTitleTop = 18f;
+    private const float NativeTitleHeight = 44f;
+    private const float NativeCloseMargin = 16f;
+    private const float NativeFooterGap = 8f;
+
     private static readonly List<UiWindow> LiveWindows = new();
 
     private readonly UiScope _scope;
@@ -31,6 +38,9 @@ public sealed class UiWindow : UiElement {
     private RectTransform? _titleStrip;
     private TextMeshProUGUI? _titleText;
     private UiButton? _closeButton;
+    private Native.NativeButton? _nativeClose;
+    private GameObject? _frame;
+    private readonly bool _native;
     private UiButton? _fullscreenButton;
     private WindowDragHandler? _drag;
     private Action? _onClose;
@@ -70,8 +80,17 @@ public sealed class UiWindow : UiElement {
             _background.color = _background.sprite != null ? Color.white : new Color(0.12f, 0.10f, 0.08f, 0.98f);
             _background.raycastTarget = true;
 
+            _native = SkinPolicy.AllowNative(scope.Runtime) && BuildNativeFrame(scope.Runtime.Templates);
+            if (_native) {
+                // the frame copy draws the window; the root keeps an invisible picture so clicks do not go through to the game
+                _background.sprite = null;
+                _background.type = UIImage.Type.Simple;
+                _background.color = new Color(0f, 0f, 0f, 0f);
+            }
+
             _body = BuildBody(theme);
             _ornament = BuildOrnament(theme);
+            if (_native) _ornament.enabled = false;
 
             int index = scope.Runtime.NextWindowIndex();
             _position = new Vector2(60f + index * 28f, 60f + index * 28f);
@@ -103,12 +122,59 @@ public sealed class UiWindow : UiElement {
         }
     }
 
+    /// <summary>
+    /// A copy of the game's Settings window frame (its tab area's Background: picture, drop shadow, corner ornament) stretched over the window,
+    /// so a mod window looks like the game's own windows. False when the Settings window is not in this scene (the managed panel is used).
+    /// </summary>
+    private bool BuildNativeFrame(Native.TemplateCatalog templates) {
+        var template = templates?.WindowFrame();
+        if (template == null || Root == null) return false;
+        try {
+            var go = UnityEngine.Object.Instantiate(template, Native.Staging.Root);
+            go.name = "DM Frame";
+            Native.NativeButton.StripForeign(go);
+            foreach (var layout in go.GetComponentsInChildren<LayoutElement>(true)) if (layout != null) layout.ignoreLayout = true;
+            var rect = go.GetComponent<RectTransform>();
+            if (rect == null) { UnityEngine.Object.Destroy(go); return false; }
+            rect.SetParent(Root, false);
+            rect.SetAsFirstSibling();
+            rect.pivot = new Vector2(0.5f, 0.5f);
+            UiFactory.Stretch(rect);
+            go.SetActive(true);
+            _frame = go;
+            return true;
+        }
+        catch (Exception e) {
+            UiLog.Once("window:frame", "the game's window frame could not be copied; using the managed panel: " + e.Message);
+            return false;
+        }
+    }
+
+    private float Side => _native ? NativeSide : Padding;
+
+    // Size() is the size the window has in the managed frame; the game's frame has roomier insets (bigger title, Close button below), so it
+    // grows by the difference: the body keeps the room the mod laid its content out for.
+    private float ManagedTop => _titleStrip != null ? Padding + TitleTop + TitleHeight + TitleGap : Padding;
+    private float NativeTop => _titleStrip != null ? NativeTitleTop + NativeTitleHeight + TitleGap : NativeSide;
+    private float OuterWidth => _width + (_native ? 2f * (NativeSide - Padding) : 0f);
+    private float OuterHeight => _height + (_native ? NativeTop + BottomInset - ManagedTop - Padding : 0f);
+
+    /// <summary>The body's bottom inset: room for the Close button in the game's style, else the padding.</summary>
+    private float BottomInset {
+        get {
+            if (!_native) return Padding;
+            var close = _nativeClose?.Rt;
+            if (close == null) return NativeSide;
+            return NativeCloseMargin + Mathf.Max(32f, close.sizeDelta.y) + NativeFooterGap;
+        }
+    }
+
     private UiContainer BuildBody(UiTheme theme) {
         var rect = UiFactory.NewRect("DM Body", Root);
         rect.anchorMin = Vector2.zero;
         rect.anchorMax = Vector2.one;
-        rect.offsetMin = new Vector2(Padding, Padding);
-        rect.offsetMax = new Vector2(-Padding, -Padding);
+        rect.offsetMin = new Vector2(Side, BottomInset);
+        rect.offsetMax = new Vector2(-Side, -Side);
         rect.gameObject.AddComponent<RectMask2D>();
 
         var layout = rect.gameObject.AddComponent<VerticalLayoutGroup>();
@@ -181,8 +247,8 @@ public sealed class UiWindow : UiElement {
             if (parent == null) return;
 
             _position = new Vector2(
-                Mathf.Max(0f, (parent.rect.width - _width) * 0.5f),
-                Mathf.Max(0f, (parent.rect.height - _height) * 0.5f));
+                Mathf.Max(0f, (parent.rect.width - OuterWidth) * 0.5f),
+                Mathf.Max(0f, (parent.rect.height - OuterHeight) * 0.5f));
             if (!_fullscreen) ApplyNormalLayout();
         }, _scope.Id);
         return this;
@@ -279,7 +345,7 @@ public sealed class UiWindow : UiElement {
         UiWindow? front = null;
         int frontOrder = int.MinValue, frontIndex = -1;
         foreach (var w in LiveWindows) {
-            if (w == null || !w.IsVisible || w._closeButton == null || !w._closeOnEscape || w.Root == null) continue;
+            if (w == null || !w.IsVisible || (w._closeButton == null && w._nativeClose == null) || !w._closeOnEscape || w.Root == null) continue;
             var canvas = w.Root.GetComponentInParent<Canvas>();
             int order = canvas != null ? canvas.sortingOrder : 0, index = w.Root.GetSiblingIndex();
             if (order > frontOrder || (order == frontOrder && index > frontIndex)) { front = w; frontOrder = order; frontIndex = index; }
@@ -297,11 +363,23 @@ public sealed class UiWindow : UiElement {
         if (!on) {
             _closeButton?.Dispose();
             _closeButton = null;
+            if (_nativeClose != null) {
+                UiGuard.Run("window.close-native-remove", _nativeClose.Destroy, _scope.Id);
+                _nativeClose = null;
+                SetBodyBottom();
+            }
             SetTitleInsets();
             return this;
         }
 
-        if (_closeButton != null) return this;
+        if (_closeButton != null || _nativeClose != null) return this;
+
+        // in the game's style: a copy of the Settings window's own Close button, bottom right (its text in the game's language)
+        if (_native && BuildNativeClose()) {
+            SetBodyBottom();
+            SetTitleInsets();
+            return this;
+        }
 
         _closeButton = _scope.Runtime.Theme.Icon("Misc-Cross") != null
             ? _titleButtons.IconButton("Misc-Cross", Close, "Close")
@@ -317,10 +395,44 @@ public sealed class UiWindow : UiElement {
         return this;
     }
 
+    private bool BuildNativeClose() {
+        if (Root == null) return false;
+        var templates = _scope.Runtime.Templates;
+        string text = UiTexts.Get("close");
+        try {
+            // the game's own word once its localizer has run (the prefab text is English until then): else UiKit's translation
+            var donor = templates.CloseButton();
+            var donorText = donor != null ? donor.GetComponentInChildren<TMP_Text>(true) : null;
+            string? own = donorText != null ? donorText.text : null;
+            if (!string.IsNullOrWhiteSpace(own) && (own != "Close" || UiTexts.Language.StartsWith("en", StringComparison.Ordinal))) text = own!;
+        }
+        catch { /* keep UiKit's text */ }
+
+        var close = UiGuard.Func("window.close-native", () =>
+            Native.NativeButton.CreateLabel(templates, Root, "DM Window Close", text, 20f, Close), _scope.Id);
+        if (close?.Rt == null) {
+            close?.Destroy();
+            return false;
+        }
+        var rt = close.Rt;
+        rt.anchorMin = rt.anchorMax = new Vector2(1f, 0f);
+        rt.pivot = new Vector2(1f, 0f);
+        rt.anchoredPosition = new Vector2(-NativeCloseMargin, NativeCloseMargin);
+        rt.SetAsLastSibling();
+        _nativeClose = close;
+        return true;
+    }
+
+    private void SetBodyBottom() {
+        if (_body == null || !_body.IsAlive || _body.Root == null) return;
+        UiGuard.Run("window.body-bottom", () => _body.Root.offsetMin = new Vector2(Side, BottomInset), _scope.Id);
+    }
+
+    /// <summary>Changes the corner ornament of the managed frame. A window dressed in the game's Settings frame keeps the game's ornament.</summary>
     public UiWindow Ornament(OrnamentStyle style) {
         if (!IsAlive) return this;
         _ornamentStyle = style;
-        if (_ornament == null) return this;
+        if (_ornament == null || _native) return this;
 
         var sprite = UiGuard.Func("window.ornament", () => _scope.Runtime.Theme.Ornament(style), _scope.Id);
         _ornament.sprite = sprite;
@@ -477,6 +589,7 @@ public sealed class UiWindow : UiElement {
                                        TextAlignmentOptions.MidlineLeft, _scope.Runtime.Theme);
         _titleText.enableWordWrapping = false;
         _titleText.overflowMode = TextOverflowModes.Ellipsis;
+        if (_native) ApplyHeaderStyle(_titleText);
 
         var titleLayout = UiFactory.Layout(_titleText.rectTransform);
         if (titleLayout != null) {
@@ -495,7 +608,7 @@ public sealed class UiWindow : UiElement {
         buttonLayout.childControlWidth = true;
         buttonLayout.childControlHeight = true;
         buttonLayout.childForceExpandWidth = false;
-        buttonLayout.childForceExpandHeight = true;
+        buttonLayout.childForceExpandHeight = !_native;   // the game's buttons keep their own height in the taller header-style strip
 
         var buttonsElement = UiFactory.Layout(buttons);
         if (buttonsElement != null) buttonsElement.flexibleWidth = 0f;
@@ -503,6 +616,31 @@ public sealed class UiWindow : UiElement {
         _titleButtons = new UiContainer(buttons, buttonLayout, _scope.Runtime.Theme, _scope.Runtime, textSizedButtons: true);
         _titleButtons.ChildAdded = EnsureCloseLast;
         SetBodyTop();
+    }
+
+    /// <summary>
+    /// The title in the style of the Settings panels' headings (their header prefab: font, material, colour, size), centred and shrunk to fit.
+    /// Font and material are taken together from the donor (a mismatched pair draws garbled letters).
+    /// </summary>
+    private void ApplyHeaderStyle(TextMeshProUGUI text) {
+        try {
+            var header = _scope.Runtime.Templates.HeaderText();
+            float size = 30f;
+            if (header != null) {
+                if (header.font != null) {
+                    text.font = header.font;
+                    text.fontSharedMaterial = header.fontSharedMaterial != null ? header.fontSharedMaterial : header.font.material;
+                }
+                text.color = header.color;
+                text.fontStyle = header.fontStyle;
+                size = header.enableAutoSizing ? header.fontSizeMax : header.fontSize;
+            }
+            text.alignment = TextAlignmentOptions.Center;
+            text.enableAutoSizing = true;
+            text.fontSizeMin = 16f;
+            text.fontSizeMax = Mathf.Clamp(size, 22f, 34f);
+        }
+        catch (Exception e) { UiLog.Once("window:title-style", "window title style: " + e.Message); }
     }
 
     private void EnsureCloseLast() {
@@ -515,15 +653,18 @@ public sealed class UiWindow : UiElement {
 
         // The layout already reserves the close button's width inside the strip. Reserving it again here
         // pushed the button a whole button-width away from the window's right padding.
-        _titleStrip.offsetMin = new Vector2(Padding, -(TitleTop + TitleHeight));
-        _titleStrip.offsetMax = new Vector2(-Padding, -TitleTop);
+        float top = _native ? NativeTitleTop : TitleTop, height = _native ? NativeTitleHeight : TitleHeight;
+        _titleStrip.offsetMin = new Vector2(Side, -(top + height));
+        _titleStrip.offsetMax = new Vector2(-Side, -top);
         SetBodyTop();
     }
 
     private void SetBodyTop() {
         if (_body == null || !_body.IsAlive || _body.Root == null) return;
-        float top = _titleStrip != null ? Padding + TitleTop + TitleHeight + TitleGap : Padding;
-        UiGuard.Run("window.body-top", () => _body.Root.offsetMax = new Vector2(-Padding, -top), _scope.Id);
+        float top = _native
+            ? (_titleStrip != null ? NativeTitleTop + NativeTitleHeight + TitleGap : NativeSide)
+            : (_titleStrip != null ? Padding + TitleTop + TitleHeight + TitleGap : Padding);
+        UiGuard.Run("window.body-top", () => _body.Root.offsetMax = new Vector2(-Side, -top), _scope.Id);
     }
 
     /// <summary>Keeps every live normal window inside the current canvas after a resolution or aspect-ratio change.</summary>
@@ -572,7 +713,7 @@ public sealed class UiWindow : UiElement {
         Root.anchorMin = Root.anchorMax = new Vector2(0f, 1f);
         Root.pivot = new Vector2(0f, 1f);
         Root.anchoredPosition = new Vector2(_position.x, -_position.y);
-        Root.sizeDelta = new Vector2(_width, _height);
+        Root.sizeDelta = new Vector2(OuterWidth, OuterHeight);
         FitToScreen();
     }
 

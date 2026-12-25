@@ -280,6 +280,11 @@ var window = scope.Custom.Window(w => {
 
 Top-level windows keep their explicit `Size`; weighted layout applies inside `Row`, `Column`, `Grid` and `Body`.
 
+When the game's Settings window is in the scene (main menu, lobby, match), a window is dressed in its parts: the Settings frame and corner
+ornament (instead of `Ornament`), a title in the style of the Settings headings, and with `Closable()` the Settings window's own Close button at
+the bottom right (Escape closes the front window as before). The frame has roomier insets, so the window grows by them: `Size` stays the room your
+content gets. Scroll views use the Settings window's scrollbar.
+
 ### Containers and layout
 
 `UiContainer` is the layout surface used by `Body`, rows, columns, grids, scroll views and title bars.
@@ -312,7 +317,9 @@ w.Body.Grid(3, 100f, 80f, grid => {
 | `Button`, `IconButton` | Text or icon button |
 | `Toggle`, `Slider`, `Dropdown` | Native-styled controls when available |
 | `Image` | Picture with optional pointer and wheel callbacks |
-| `Scroll` | Vertical scroll view with a managed content container |
+| `Tabs` | Tabs in the game's style (copies of the Settings window's tab titles) |
+| `Input` | One-line text field |
+| `Scroll` | Vertical scroll view (the game's scrollbar) with a managed content container |
 | `Row`, `Column` | Horizontal or vertical layout group |
 | `Grid` | Flexible or fixed-column grid |
 | `Spacer`, `Separator` | Layout gap or visual line |
@@ -347,6 +354,8 @@ Factories live on `UiContainer`. They can return `null`; use `?.` at the call si
 | `Slider` | `UiSlider` | `Value`, `Set`, `Range`, `Format`, `WholeNumbers`, `Interactable` |
 | `Dropdown` | `UiDropdown` | `Index`, `Selected`, `Count`, `Set`, `Options`, `Interactable` |
 | `Image` | `UiImage` | Texture, UV, tint, filter and pointer events |
+| `Tabs(names, selected, onSelect)` | `UiTabs` | `Index`, `Select` (no callback), `Text`, `Interactable` |
+| `Input(value, onChanged, placeholder)` | `UiInput` | `Value`, `Interactable` |
 | `Separator` | `UiContainer` | Thin horizontal line |
 | `Spacer` | `UiContainer` | Empty layout space |
 
@@ -568,6 +577,30 @@ ui.Native.Settings.AddBlock(new SettingsBlockSpec {
 `SettingsApi.AddBlock(page, title, order)` and `AddBlock(id, page, title, order)` are shorthand methods. A block is
 stable across Settings rebuilds and scene changes; its rows are recreated natively when needed.
 
+`Compact = true` in the spec makes a tidy list for a narrow page such as the lobby's settings box: ticks, buttons and
+feature rows are one line of equal height with their controls in fixed columns, labels stay on one line where they fit,
+and headings are centred. `AddFeature` puts a whole feature on one line, `AddSection` is a smaller gold heading for a
+part of the block, and `SetTooltip` on any row shows a description while the pointer rests on it:
+
+```csharp
+ui.Native.Settings.AddBlock(new SettingsBlockSpec {
+    Id = "author.my-mod.lobby",
+    Page = SettingsPage.Lobby,
+    Title = "My Mod",
+    Compact = true,
+    Build = block => {
+        block.AddSection("Events");
+        block.AddFeature("Storms", true, on => Storms = on, "Open", OpenStormWindow)?.SetTooltip("Storms cross the islands now and then.");
+    },
+});
+```
+
+One plugin can show everything mods add to a page as a single list (ModBridge does this for the lobby page):
+`Settings.Gather(page, changed)` stops the other scopes' blocks of that page from being drawn by themselves,
+`GatheredBlocks(page)` lists them, and `block.Adopt(row)` shows one of their rows in the gatherer's own block (the row
+keeps its owner's values and callbacks). `SettingsBlockSpec.Section` is a hint for such a list. Without a gatherer
+every block is drawn as described above.
+
 #### Row kinds
 
 `SettingsBlockHandle` and `SettingsTabHandle` expose the same row methods:
@@ -582,6 +615,9 @@ stable across Settings rebuilds and scene changes; its rows are recreated native
 | `AddButtons(label, params (text, clicked)[])` | Several buttons in one row |
 | `AddStepper(label, valueText, step)` | `-` / value / `+` row |
 | `AddInfo(text)` | Wrapped paragraph |
+
+Blocks also have `AddSection(text)` (a smaller gold heading) and `AddFeature(label, value, changed, buttonText, clicked)`
+(name, optional tick and optional button on one line).
 
 Rows are stable handles (`SettingsRowHandle`). Update them without rebuilding:
 
@@ -603,7 +639,9 @@ row?.SetValue(5f);            // Slider
 row?.SetValue(1);             // Dropdown index
 row?.SetText("New text");     // Info or Stepper
 row?.SetEnabled(false);
+row?.SetButtonEnabled(false); // The button of a feature row
 row?.SetVisible(false);
+row?.SetTooltip("What this does");
 ```
 
 Rows apply their initial values when attached and push changes only when you call a setter or the player interacts.

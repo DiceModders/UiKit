@@ -9,6 +9,8 @@ using SettingInterfaceFloat = DiceKingdoms.Meta.SettingInterfaceFloat;
 using SettingSetsInterface = DiceKingdoms.Meta.SettingSetsInterface;
 using GameButtonIcon = DiceKingdoms.Interface.ButtonIcon;
 using GameButtonLabel = DiceKingdoms.Interface.ButtonLabel;
+using GameTabArea = DiceKingdoms.Interface.TabArea;
+using GameTabTitle = DiceKingdoms.Interface.TabAreaTabTitle;
 
 namespace DiceModders.UiKit.Native;
 
@@ -26,6 +28,8 @@ internal sealed class TemplateCatalog {
     private SettingInterfaceFloat? _floatSetting;
     private GameDropdown? _dropdown;
     private Scrollbar? _scrollbar;
+    private SettingSetsInterface? _settings;
+    private float _nextSettings;
 
     private float _nextIcon;
     private float _nextLabel;
@@ -42,6 +46,8 @@ internal sealed class TemplateCatalog {
         _floatSetting = null;
         _dropdown = null;
         _scrollbar = null;
+        _settings = null;
+        _nextSettings = 0f;
 
         _nextIcon = 0f;
         _nextLabel = 0f;
@@ -161,9 +167,75 @@ internal sealed class TemplateCatalog {
         return null;
     }
 
-    /// <summary>A vertical scrollbar of the game's art (not one of the dropdown popup templates).</summary>
+    // ---------------------------------------------------------------- the game's Settings window (windows are dressed in its parts)
+
+    /// <summary>The game's Settings window (open or not); its frame, header style, tab titles, Close button and scrollbar dress UiKit's windows.</summary>
+    public SettingSetsInterface? SettingsWindow() {
+        if (_settings != null) return _settings;
+        if (!CanSearch(ref _nextSettings)) return null;
+        try { _settings = GameUi.FindSettings(); }
+        catch (Exception e) { UiLog.Once("templates:settings", "settings window search failed: " + e.Message); }
+        return _settings;
+    }
+
+    /// <summary>The Settings window's frame: its tab area's "Background" (background picture, drop shadow and corner ornament).</summary>
+    public GameObject? WindowFrame() {
+        try {
+            var area = SettingsWindow()?.GetComponentInChildren<GameTabArea>(true);
+            var frame = area != null ? area.transform.Find("Background") : null;
+            return frame != null ? frame.gameObject : null;
+        }
+        catch (Exception e) { UiLog.Once("templates:frame", "settings frame lookup failed: " + e.Message); return null; }
+    }
+
+    /// <summary>The text of the Settings panels' header prefab (font, size, colour of the game's headings).</summary>
+    public TMP_Text? HeaderText() {
+        try {
+            var game = SettingsWindow()?.game;
+            var header = game != null ? game.headerPrefab : null;
+            if (header == null) return null;
+            return header.visual != null ? header.visual : header.GetComponentInChildren<TMP_Text>(true);
+        }
+        catch (Exception e) { UiLog.Once("templates:header", "settings header lookup failed: " + e.Message); return null; }
+    }
+
+    /// <summary>One of the Settings window's tab titles (selected / unselected sprites, label, shadow).</summary>
+    public GameTabTitle? TabTitle() {
+        try {
+            var area = SettingsWindow()?.GetComponentInChildren<GameTabArea>(true);
+            return area != null ? area.GetComponentInChildren<GameTabTitle>(true) : null;
+        }
+        catch (Exception e) { UiLog.Once("templates:tab", "settings tab lookup failed: " + e.Message); return null; }
+    }
+
+    /// <summary>The Settings window's own Close button (a text button at its bottom right).</summary>
+    public GameObject? CloseButton() {
+        try {
+            var close = SettingsWindow()?.closeButton;
+            return close != null ? close.gameObject : null;
+        }
+        catch (Exception e) { UiLog.Once("templates:close", "settings close lookup failed: " + e.Message); return null; }
+    }
+
+    /// <summary>The scroll view of a Settings panel (its scrollbar, spacing and visibility mode).</summary>
+    public ScrollRect? SettingsScroll() {
+        try {
+            var settings = SettingsWindow();
+            if (settings == null) return null;
+            foreach (var panel in new[] { settings.game, settings.video, settings.audio, settings.input }) {
+                var scroll = panel != null ? panel.GetComponentInChildren<ScrollRect>(true) : null;
+                if (scroll != null && scroll.verticalScrollbar != null && scroll.verticalScrollbar.handleRect != null) return scroll;
+            }
+        }
+        catch (Exception e) { UiLog.Once("templates:settings-scroll", "settings scroll lookup failed: " + e.Message); }
+        return null;
+    }
+
+    /// <summary>A vertical scrollbar of the game's art: the Settings window's own; else any other (not one of the dropdown popup templates).</summary>
     public Scrollbar? VerticalScrollbar() {
         if (_scrollbar != null) return _scrollbar;
+        var own = SettingsScroll();
+        if (own != null) return _scrollbar = own.verticalScrollbar;
         if (!CanSearch(ref _nextScrollbar)) return null;
 
         try {

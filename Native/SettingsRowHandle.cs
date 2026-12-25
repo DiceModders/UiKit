@@ -15,6 +15,8 @@ internal enum SettingsRowKind {
     Stepper,
     Info,
     Key,
+    Section,
+    Feature,
 }
 
 internal readonly struct SettingsButtonDefinition {
@@ -41,7 +43,18 @@ public sealed class SettingsRowHandle {
     }
 
     internal SettingsRowKind Kind { get; }
-    internal string Label { get; }
+
+    /// <summary>The row's label (the text of a header).</summary>
+    public string Label { get; }
+
+    /// <summary>True for a row that is only a heading (a block's title, <c>AddHeader</c>, <c>AddSection</c>).</summary>
+    public bool IsHeader => Kind is SettingsRowKind.Header or SettingsRowKind.Section;
+
+    /// <summary>The text of <see cref="SetTooltip"/>, or null.</summary>
+    public string? Tooltip { get; private set; }
+
+    /// <summary>True for a row with one button (<see cref="Click"/> runs it).</summary>
+    public bool HasButton => Kind == SettingsRowKind.Button || (Kind == SettingsRowKind.Feature && Clicked != null);
 
     internal bool BoolValue;
     internal float FloatValue;
@@ -52,7 +65,9 @@ public sealed class SettingsRowHandle {
     internal List<string> Options = new();
     internal int Index;
     internal string ButtonText = "Open";
+    internal bool HasToggle;
     internal bool Enabled = true;
+    internal bool ButtonEnabled = true;
     internal bool Visible = true;
     internal string Text = string.Empty;
     internal Func<string>? TextProvider;
@@ -77,6 +92,7 @@ public sealed class SettingsRowHandle {
         UiGuard.Run("settings.row.visible", () => {
             if (view.Go != null) view.Go.SetActive(Visible);
         }, _ownerId);
+        if (Tooltip != null) UiGuard.Run("settings.row.tooltip", ApplyTooltip, _ownerId);
     }
 
     internal void ResetView() => View = null;
@@ -99,7 +115,7 @@ public sealed class SettingsRowHandle {
     }
 
     public SettingsRowHandle SetValue(bool value) {
-        if (Kind != SettingsRowKind.Toggle) return this;
+        if (Kind is not (SettingsRowKind.Toggle or SettingsRowKind.Feature)) return this;
         BoolValue = value;
         UiGuard.Run("settings.row.value", () => View?.SetBool(value), _ownerId);
         return this;
@@ -121,6 +137,15 @@ public sealed class SettingsRowHandle {
         return this;
     }
 
+    /// <summary>Replaces the choices of a Dropdown row (e.g. a list of saved files) and selects <paramref name="index"/>; other rows are left unchanged.</summary>
+    public SettingsRowHandle SetOptions(IEnumerable<string>? options, int index = 0) {
+        if (Kind != SettingsRowKind.Dropdown) return this;
+        Options = options != null ? new List<string>(options) : new List<string>();
+        Index = Mathf.Clamp(index, 0, Mathf.Max(0, Options.Count - 1));
+        UiGuard.Run("settings.row.options", () => View?.Dropdown?.SetOptions(Options, Index), _ownerId);
+        return this;
+    }
+
     /// <summary>Updates the displayed text of an Info or Stepper row. The stepper's value provider still wins on its next refresh.</summary>
     public SettingsRowHandle SetText(string? text) {
         if (Kind is not (SettingsRowKind.Info or SettingsRowKind.Stepper or SettingsRowKind.Key)) return this;
@@ -135,7 +160,7 @@ public sealed class SettingsRowHandle {
     /// </summary>
     public SettingsRowHandle SetButtonText(string? text, int index = 0) {
         string caption = string.IsNullOrWhiteSpace(text) ? "OK" : text!;
-        if (Kind == SettingsRowKind.Button) {
+        if (Kind is SettingsRowKind.Button or SettingsRowKind.Feature) {
             ButtonText = caption;
             UiGuard.Run("settings.row.button", () => View?.Button?.SetText(caption), _ownerId);
         }
@@ -148,10 +173,33 @@ public sealed class SettingsRowHandle {
         return this;
     }
 
+    /// <summary>Whether the player can use the row's control. On a feature row: its tick box (the button has <see cref="SetButtonEnabled"/>).</summary>
     public SettingsRowHandle SetEnabled(bool enabled = true) {
         Enabled = enabled;
         UiGuard.Run("settings.row.enabled", ApplyEnabled, _ownerId);
         return this;
+    }
+
+    /// <summary>Whether the button of a feature row can be clicked; other rows are left unchanged.</summary>
+    public SettingsRowHandle SetButtonEnabled(bool enabled = true) {
+        if (Kind != SettingsRowKind.Feature) return this;
+        ButtonEnabled = enabled;
+        UiGuard.Run("settings.row.enabled", ApplyEnabled, _ownerId);
+        return this;
+    }
+
+    /// <summary>Shows a text in the game's tooltip while the pointer rests on the row (a description without a paragraph under it); null removes it.</summary>
+    public SettingsRowHandle SetTooltip(string? text) {
+        Tooltip = string.IsNullOrWhiteSpace(text) ? null : text;
+        UiGuard.Run("settings.row.tooltip", ApplyTooltip, _ownerId);
+        return this;
+    }
+
+    /// <summary>Runs the action of the row's button, as if the player clicked it. Nothing happens on a row without one (<see cref="HasButton"/>).</summary>
+    public void Click() {
+        if (!HasButton) return;
+        try { Clicked?.Invoke(); }
+        catch (Exception e) { UiGuard.Report("settings.button", e, _ownerId); }
     }
 
     public SettingsRowHandle SetVisible(bool visible = true) {
@@ -162,5 +210,15 @@ public sealed class SettingsRowHandle {
         return this;
     }
 
-    private void ApplyEnabled() => View?.SetEnabled(Enabled);
+    private void ApplyEnabled() {
+        if (Kind == SettingsRowKind.Feature) {
+            View?.Toggle?.SetInteractable(Enabled);
+            View?.Button?.SetInteractable(ButtonEnabled);
+        }
+        else View?.SetEnabled(Enabled);
+    }
+
+    private void ApplyTooltip() {
+        if (View?.Go != null) NativeTooltip.Set(View.Go, Tooltip);
+    }
 }

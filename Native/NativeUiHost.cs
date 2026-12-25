@@ -27,6 +27,7 @@ internal sealed class NativeUiHost {
     private bool _disposed;
     private int _topBarSequence;
     private int _settingsBlockSequence;
+    private readonly Dictionary<SettingsPage, SettingsGatherer> _gatherers = new();
 
     internal bool HasRegistrations => _bindings.Count > 0;
 
@@ -102,12 +103,83 @@ internal sealed class NativeUiHost {
         }
 
         UiGuard.Run("native.register", () => RefreshOne(handle, CaptureScene()), handle.OwnerId);
+        if (handle is SettingsBlockHandle block) OnSettingsBlockChanged(block);
         return handle;
     }
 
     internal void Unregister(NativeHandle handle) {
-        if (handle != null) _bindings.Remove(handle);
+        if (handle == null) return;
+        bool known = _bindings.Remove(handle);
+        if (known && handle is SettingsBlockHandle block) OnSettingsBlockChanged(block);
     }
+
+    // ------------------------------------------------------------------ one scope draws the settings blocks of all others (SettingsApi.Gather)
+
+    private sealed class SettingsGatherer {
+        public SettingsGatherer(UiScope scope, Action? changed) {
+            Scope = scope;
+            Changed = changed;
+        }
+
+        public UiScope Scope { get; }
+        public Action? Changed { get; }
+        public bool Queued;
+    }
+
+    internal bool GatherSettings(SettingsPage page, UiScope scope, Action? changed) {
+        if (_disposed) return false;
+        if (_gatherers.TryGetValue(page, out var current) && current.Scope.IsAlive && !ReferenceEquals(current.Scope, scope)) {
+            UiLog.OnceError("settings:gather:" + page, $"the {page} settings page is already gathered by {current.Scope.Id}");
+            return false;
+        }
+
+        _gatherers[page] = new SettingsGatherer(scope, changed);
+        foreach (var block in GatheredSettings(page, scope)) UiGuard.Run("settings.gather", () => block.StandAside(), block.OwnerId);
+        return true;
+    }
+
+    /// <summary>True while another scope shows this block's rows.</summary>
+    internal bool IsGathered(SettingsBlockHandle block)
+        => _gatherers.TryGetValue(block.Page, out var gatherer) && gatherer.Scope.IsAlive && !ReferenceEquals(gatherer.Scope, block.Scope);
+
+    internal List<SettingsBlockHandle> GatheredSettings(SettingsPage page, UiScope scope) {
+        var blocks = new List<SettingsBlockHandle>();
+        if (!_gatherers.TryGetValue(page, out var gatherer) || !ReferenceEquals(gatherer.Scope, scope)) return blocks;
+        for (int i = 0; i < _bindings.Count; i++) {
+            if (_bindings[i] is SettingsBlockHandle block && block.Page == page && !block.IsDisposed &&
+                block.State != NativeState.Unsupported && !ReferenceEquals(block.Scope, scope)) blocks.Add(block);
+        }
+        SortSettingsBlocks(blocks);
+        return blocks;
+    }
+
+    internal bool IsGatheredRow(SettingsRowHandle row, SettingsPage page, UiScope scope) {
+        foreach (var block in GatheredSettings(page, scope)) {
+            var rows = block.Rows;
+            for (int i = 0; i < rows.Count; i++) if (ReferenceEquals(rows[i], row)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>A block was added or removed, or got another row: the scope that gathers its page builds its list again after the next layout.</summary>
+    internal void OnSettingsBlockChanged(SettingsBlockHandle block) {
+        if (_disposed || !IsGathered(block)) return;
+        var gatherer = _gatherers[block.Page];
+        var changed = gatherer.Changed;
+        if (changed == null || gatherer.Queued) return;
+        if (!block.IsDisposed && !_bindings.Contains(block)) return;   // still being built: its registration follows
+        gatherer.Queued = true;
+        bool queued = LayoutOnce.Request(() => {
+            gatherer.Queued = false;
+            if (!_disposed && gatherer.Scope.IsAlive) UiGuard.Run("settings.gathered", changed, gatherer.Scope.Id);
+        });
+        if (!queued) gatherer.Queued = false;
+    }
+
+    private static void SortSettingsBlocks(List<SettingsBlockHandle> blocks) => blocks.Sort((left, right) => {
+        int order = left.Order.CompareTo(right.Order);
+        return order != 0 ? order : left.Sequence.CompareTo(right.Sequence);
+    });
 
     /// <summary>Scene load: forget old targets, discover the new scene and attach every registration.</summary>
     internal void Refresh() {
@@ -218,10 +290,7 @@ internal sealed class NativeUiHost {
             blocks.Add(block);
         }
 
-        blocks.Sort((left, right) => {
-            int order = left.Order.CompareTo(right.Order);
-            return order != 0 ? order : left.Sequence.CompareTo(right.Sequence);
-        });
+        SortSettingsBlocks(blocks);
 
         for (int i = 0; i < blocks.Count; i++) {
             var block = blocks[i];
@@ -246,10 +315,7 @@ internal sealed class NativeUiHost {
         }
         if (blocks.Count == 0) return;
 
-        blocks.Sort((left, right) => {
-            int order = left.Order.CompareTo(right.Order);
-            return order != 0 ? order : left.Sequence.CompareTo(right.Sequence);
-        });
+        SortSettingsBlocks(blocks);
 
         for (int i = 0; i < blocks.Count; i++) {
             var rows = blocks[i].Rows;

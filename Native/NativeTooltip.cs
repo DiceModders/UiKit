@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
@@ -27,6 +28,7 @@ namespace DiceModders.UiKit.Native;
 internal static class NativeTooltip {
     private const float Delay = 0.4f;            // the game's ToolTips.delay
     private const int OrderAboveWindows = 10000; // windows sort at layer order + their own order
+    private const float MaxTextWidth = 440f;     // longer lines wrap (the game's tooltip is as wide as its longest line)
 
     private sealed class Target {
         public GameObject? Go;
@@ -130,7 +132,19 @@ internal static class NativeTooltip {
         Targets[id] = new Target { Go = go, Text = text! };
         EnsureHoverable(go);
         EnsureHolder();
-        if (_shownId == id && _tip != null) _tip.Text = GameTextFactory.Plain(text);
+        if (_shownId == id && _tip != null) SetText(_tip, text!);
+    }
+
+    /// <summary>Sets the text and lets a long one wrap: a description of two sentences would otherwise be one line across the whole screen.</summary>
+    private static void SetText(GameToolTip tip, string text) {
+        tip.Text = GameTextFactory.Plain(text);
+        var label = tip.GetComponentInChildren<TMP_Text>(true);
+        if (label == null) return;
+        var layout = UiFactory.Layout(label.rectTransform);
+        if (layout == null) return;
+        bool wide = TmpTextSafety.TryPreferredValues(label, label.text, 100000f, 0f, out var natural) && natural.x > MaxTextWidth;
+        if (wide) label.enableWordWrapping = true;
+        layout.preferredWidth = wide ? MaxTextWidth : -1f;
     }
 
     /// <summary>
@@ -160,8 +174,8 @@ internal static class NativeTooltip {
 
         FitHolder();
         _holder.transform.SetAsLastSibling();
-        tip.Text = GameTextFactory.Plain(target.Text);
         if (!tip.gameObject.activeSelf) tip.gameObject.SetActive(true);   // first activation runs ToolTip.Awake under our holder
+        SetText(tip, target.Text);
         _shownId = id;
     }
 
